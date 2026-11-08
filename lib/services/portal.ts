@@ -40,6 +40,7 @@ import { loadSessionRescheduleHistory } from "@/lib/services/session-change-hist
 import { isOtherRegionSlug } from "@/lib/domain/regions";
 import { PLATFORM_DATA_TAG } from "@/lib/services/cache-tags";
 import { splitContentLines } from "@/lib/services/presentations";
+import { publicAssetUrl } from "@/lib/services/storage";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { isCountedPresentation, isFutureSession } from "@/lib/services/dashboard-insights";
 import { fetchAllRows } from "@/lib/supabase/fetch-all-rows";
@@ -83,6 +84,10 @@ export type ResourceRecord = {
   versionLabel?: string;
   isCurrent: boolean;
   isActive: boolean;
+  /** Leads the public /resources page (website resources only). */
+  isFeatured?: boolean;
+  thumbnailPath?: string;
+  thumbnailUrl?: string;
   updatedAt?: string;
   createdByName?: string;
 };
@@ -634,6 +639,10 @@ async function mapResources(data: NonNullable<RawPlatformData>) {
         versionLabel: (resource.version_label as string | null) ?? undefined,
         isCurrent: Boolean(resource.is_current),
         isActive: Boolean(resource.is_active),
+        // Both columns arrive with migration 0060; older databases omit them.
+        isFeatured: resource.is_featured === true,
+        thumbnailPath: (resource.thumbnail_path as string | null) ?? undefined,
+        thumbnailUrl: publicAssetUrl(resource.thumbnail_path as string | null) ?? undefined,
         updatedAt:
           (resource.updated_at as string | null) ??
           (resource.created_at as string | null) ??

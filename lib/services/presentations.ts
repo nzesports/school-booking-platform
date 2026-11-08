@@ -8,7 +8,6 @@ import { cache } from "react";
 import { unstable_cache } from "next/cache";
 
 import { PUBLIC_CONTENT_TAG } from "@/lib/services/cache-tags";
-import { createSignedResourceUrl } from "@/lib/services/storage";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { formatDate } from "@/lib/utils";
 
@@ -87,9 +86,8 @@ export type PublicPresentationResource = {
 };
 
 // School-facing flyers, links, and downloads shown on the public presentation
-// detail page. Storage-backed files get a signed URL at render time because
+// detail page. Storage-backed files link to /resources/file/[id] because
 // public visitors can't use the authenticated portal download route.
-// Cached for 5 minutes — well inside the 60-minute signed-URL expiry.
 export const listPublicPresentationResources = unstable_cache(
   listPublicPresentationResourcesUncached,
   ["public-presentation-resources"],
@@ -131,25 +129,26 @@ async function listPublicPresentationResourcesUncached(
     return audiences.includes("public");
   });
 
-  const mapped = await Promise.all(
-    publicWebsiteResources.map(async (resource) => {
-      const url =
-        (resource.public_url as string | null) ??
-        (await createSignedResourceUrl(resource.storage_path as string | null, 60 * 60));
+  const mapped = publicWebsiteResources.map((resource) => {
+    // Uploaded files go through the public file route, which re-checks that
+    // the resource is still public and mints a fresh signed URL per request.
+    const url =
+      (resource.public_url as string | null) ??
+      (resource.storage_path ? `/resources/file/${encodeURIComponent(resource.id as string)}` : null) ??
+      (resource.youtube_url as string | null);
 
-      if (!url) {
-        return null;
-      }
+    if (!url) {
+      return null;
+    }
 
-      return {
-        id: resource.id as string,
-        title: resource.title as string,
-        description: (resource.description as string | null) ?? "",
-        resourceType: (resource.resource_type as string | null) ?? "document",
-        url
-      };
-    })
-  );
+    return {
+      id: resource.id as string,
+      title: resource.title as string,
+      description: (resource.description as string | null) ?? "",
+      resourceType: (resource.resource_type as string | null) ?? "document",
+      url
+    };
+  });
 
   return mapped.filter((resource): resource is PublicPresentationResource => resource !== null);
 }

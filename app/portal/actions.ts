@@ -49,7 +49,10 @@ import { notifyStaff, notifyUser } from "@/lib/services/notifications";
 import { sanitizeEmailHtml, sanitizeRichText } from "@/lib/services/sanitize";
 import {
   deletePrivateResourceFile,
+  deletePublicAsset,
   prepareReportMediaUpload,
+  prepareResourceThumbnailUpload,
+  validateUploadedResourceThumbnail,
   REPORT_MEDIA_MAX_FILES,
   uploadPrivateResourceFile,
   prepareResourceUpload,
@@ -5316,6 +5319,18 @@ export async function prepareResourceUploadAction(input: { name: string; size: n
   }
 }
 
+export async function prepareResourceThumbnailUploadAction(input: { name: string; size: number }) {
+  const actor = await requirePortalAccess("staff");
+  const parsed = z.object({ name: z.string().min(1).max(255), size: z.number().int().positive() }).safeParse(input);
+  if (!parsed.success) return { error: "Choose a valid thumbnail image." };
+  try {
+    return { upload: await prepareResourceThumbnailUpload(actor.id, parsed.data.name, parsed.data.size) };
+  } catch (error) {
+    console.error("[resource-thumbnail] Could not prepare upload", error);
+    return { error: error instanceof Error ? error.message : "Could not start the thumbnail upload." };
+  }
+}
+
 // Keep the standalone resource page's native form contract; the modal consumes
 // structured errors so a rejected upload never navigates away from its fields.
 export async function saveResourceAction(formData: FormData) {
@@ -5342,7 +5357,7 @@ export async function saveResourceEditorAction(formData: FormData) {
     const admin = getAdminClientOrThrow();
     const { data: resource, error: resourceError } = await admin
       .from("presentation_resources")
-      .select("storage_path")
+      .select("*")
       .eq("id", resourceId.data)
       .maybeSingle();
 
@@ -5361,6 +5376,10 @@ export async function saveResourceEditorAction(formData: FormData) {
 
     if (resource.storage_path) {
       await deletePrivateResourceFile(resource.storage_path as string);
+    }
+
+    if (resource.thumbnail_path) {
+      await deletePublicAsset(resource.thumbnail_path as string).catch(() => undefined);
     }
 
     await logAuditEvent(
@@ -5408,6 +5427,10 @@ export async function saveResourceEditorAction(formData: FormData) {
           (parsed.data.sharingScope === "public" || audience !== "school")
       )
     : parsed.data.audiences.filter((audience) => audience !== "staff");
+  // Showing a resource on the public website makes it Public by definition.
+  const normalizedSharingScope = normalizedAudiences.includes("public")
+    ? "public"
+    : parsed.data.sharingScope;
 
   // A resource must keep at least one selectable audience after normalization.
   // Surface the problem instead of silently defaulting to ambassadors, which
@@ -5441,12 +5464,37 @@ export async function saveResourceEditorAction(formData: FormData) {
     }
   }
 
+  // Featured + thumbnail apply to public website resources only.
+  const isWebsiteResource = normalizedCategory === "resource";
+  const uploadedThumbnailPath = isWebsiteResource ? String(formData.get("uploadedThumbnailPath") || "") : "";
+  const removeThumbnail = isWebsiteResource && formData.get("removeThumbnail") === "on";
+  const isFeatured = isWebsiteResource && formData.get("isFeatured") === "on";
+  let thumbnailPath: string | null = null;
+  if (uploadedThumbnailPath) {
+    try {
+      thumbnailPath = await validateUploadedResourceThumbnail(actor.id, uploadedThumbnailPath);
+    } catch (error) {
+      console.error("[resource-thumbnail] Could not verify uploaded thumbnail", error);
+      return { error: "The thumbnail could not be verified. Please try again.", errorCode: "resource-upload-failed" };
+    }
+  }
+
   const admin = getAdminClientOrThrow();
+  let previousThumbnailPath: string | null = null;
+  if (parsed.data.id && (thumbnailPath || removeThumbnail)) {
+    const { data: existing } = await admin
+      .from("presentation_resources")
+      .select("*")
+      .eq("id", parsed.data.id)
+      .maybeSingle();
+    previousThumbnailPath = (existing?.thumbnail_path as string | null | undefined) ?? null;
+  }
+
   const payload: Record<string, unknown> = {
     title: parsed.data.title,
     description: parsed.data.description || null,
     audiences: normalizedAudiences,
-    sharing_scope: parsed.data.sharingScope,
+    sharing_scope: normalizedSharingScope,
     tags: parsed.data.tags,
     resource_type: parsed.data.resourceType,
     category: normalizedCategory,
@@ -5465,6 +5513,27 @@ export async function saveResourceEditorAction(formData: FormData) {
 
   if (!parsed.data.id) {
     payload.created_by = actor.id;
+  }
+
+  if (isWebsiteResource) {
+    payload.is_featured = isFeatured;
+    if (thumbnailPath || removeThumbnail) {
+      payload.thumbnail_path = thumbnailPath;
+    }
+  }
+
+  // Only one resource leads the Resources page: featuring this one replaces
+  // the current featured resource (a unique index enforces it too).
+  if (isFeatured) {
+    let unfeature = admin
+      .from("presentation_resources")
+      .update({ is_featured: false })
+      .eq("is_featured", true);
+    if (parsed.data.id) unfeature = unfeature.neq("id", parsed.data.id);
+    const { error: unfeatureError } = await unfeature;
+    if (unfeatureError && !unfeatureError.message?.includes("is_featured")) {
+      console.error("[resource-save] Could not clear the previous featured resource", unfeatureError);
+    }
   }
 
   const runSave = (savePayload: Record<string, unknown>) =>
@@ -5499,13 +5568,25 @@ export async function saveResourceEditorAction(formData: FormData) {
     ({ data, error } = await runSave(savePayload));
   }
 
+  // Databases without migration 0060 have no featured/thumbnail columns yet.
+  if (error?.message?.includes("is_featured") || error?.message?.includes("thumbnail_path")) {
+    delete savePayload.is_featured;
+    delete savePayload.thumbnail_path;
+    ({ data, error } = await runSave(savePayload));
+  }
+
   if (error) {
     console.error("[resource-save] Save failed", { code: error.code, message: error.message });
     if (storagePath && !uploadedPath) await deletePrivateResourceFile(storagePath).catch(() => undefined);
+    if (thumbnailPath) await deletePublicAsset(thumbnailPath).catch(() => undefined);
     return { error: "The resource could not be saved. Your entries are still here; please try again.", errorCode: "resource-save-failed" };
   }
 
   const resourceId = parsed.data.id ?? data?.id;
+  // Remove the replaced thumbnail only once the new value is actually saved.
+  if (previousThumbnailPath && "thumbnail_path" in savePayload && previousThumbnailPath !== thumbnailPath) {
+    await deletePublicAsset(previousThumbnailPath).catch(() => undefined);
+  }
   await logAuditEvent(
     actor.id,
     parsed.data.id ? "resource.updated" : "resource.created",

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import { config } from "@/lib/env";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { slugify } from "@/lib/utils";
 import { resourceUploadLimitMb } from "@/lib/resource-upload";
@@ -127,6 +128,52 @@ export async function validateUploadedResource(userId: string, path: string) {
   if (error) throw error;
   validateResourceUpload(path, data.size ?? 0);
   return path;
+}
+
+// Thumbnails for public website resources. They are marketing images shown on
+// the public /resources page, so they live in the public `public-assets`
+// bucket and go straight from the browser through a signed upload URL.
+export const RESOURCE_THUMBNAIL_MAX_MB = 10;
+
+function resourceThumbnailPrefix(userId: string) {
+  return `resource-thumbnails/${userId}`;
+}
+
+function validateResourceThumbnail(name: string, size: number) {
+  const contentType = PUBLIC_ALLOWED.get(fileExtension(name));
+  if (!contentType) throw new Error("Thumbnails must be JPG, PNG or WebP images.");
+  if (!Number.isSafeInteger(size) || size <= 0 || size > RESOURCE_THUMBNAIL_MAX_MB * 1024 * 1024) {
+    throw new Error(`Choose an image up to ${RESOURCE_THUMBNAIL_MAX_MB} MB.`);
+  }
+  return contentType;
+}
+
+export async function prepareResourceThumbnailUpload(userId: string, name: string, size: number) {
+  const contentType = validateResourceThumbnail(name, size);
+  const admin = createAdminClient();
+  if (!admin) throw new Error("Storage is not configured.");
+  const path = buildStoragePath(resourceThumbnailPrefix(userId), name);
+  const { data, error } = await admin.storage.from("public-assets").createSignedUploadUrl(path);
+  if (error) throw error;
+  return { path: data.path, signedUrl: data.signedUrl, contentType };
+}
+
+export async function validateUploadedResourceThumbnail(userId: string, path: string) {
+  if (!path.startsWith(`${resourceThumbnailPrefix(userId)}/`) || path.includes("..")) {
+    throw new Error("Invalid uploaded thumbnail path.");
+  }
+  const admin = createAdminClient();
+  if (!admin) throw new Error("Storage is not configured.");
+  const { data, error } = await admin.storage.from("public-assets").info(path);
+  if (error) throw error;
+  validateResourceThumbnail(path, data.size ?? 0);
+  return path;
+}
+
+export function publicAssetUrl(storagePath?: string | null) {
+  if (!storagePath || !config.supabaseUrl) return null;
+  const encodedPath = storagePath.split("/").map(encodeURIComponent).join("/");
+  return `${config.supabaseUrl.replace(/\/$/, "")}/storage/v1/object/public/public-assets/${encodedPath}`;
 }
 
 export async function uploadPrivateResourceFile(file: File, prefix = "resource-library") {

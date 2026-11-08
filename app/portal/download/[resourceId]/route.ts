@@ -1,44 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { getAuthenticatedPortalUser, portalPathForRole } from "@/lib/services/auth";
-import { createSignedResourceUrl } from "@/lib/services/storage";
+import { deliverStoredResource } from "@/lib/services/resource-delivery";
 import { createAdminClient } from "@/lib/supabase/admin";
-
-function inlineFilename(storagePath: string) {
-  const fileName = storagePath.split("/").at(-1) ?? "resource.pdf";
-  return encodeURIComponent(fileName);
-}
-
-async function streamPdfInline(request: NextRequest, signedUrl: string, storagePath: string) {
-  const range = request.headers.get("range");
-  const upstream = await fetch(signedUrl, {
-    headers: range ? { Range: range } : undefined
-  });
-
-  if (!upstream.ok || !upstream.body) {
-    return NextResponse.json({ error: "Preview unavailable." }, { status: 502 });
-  }
-
-  const headers = new Headers({
-    "Cache-Control": "private, max-age=300",
-    "Content-Disposition": `inline; filename*=UTF-8''${inlineFilename(storagePath)}`,
-    "Content-Type": "application/pdf",
-    "X-Content-Type-Options": "nosniff"
-  });
-
-  for (const name of ["accept-ranges", "content-length", "content-range"]) {
-    const value = upstream.headers.get(name);
-
-    if (value) {
-      headers.set(name, value);
-    }
-  }
-
-  return new Response(upstream.body, {
-    status: upstream.status,
-    headers
-  });
-}
 
 function canAccessResource(
   user: NonNullable<Awaited<ReturnType<typeof getAuthenticatedPortalUser>>>,
@@ -130,25 +94,9 @@ export async function GET(
     return NextResponse.redirect(resource.public_url as string);
   }
 
-  const signedUrl = await createSignedResourceUrl(
-    storagePath,
-    forceDownload ? 5 * 60 : 15 * 60,
-    forceDownload
-  );
-
-  if (!signedUrl) {
+  if (!storagePath) {
     return NextResponse.json({ error: "Download unavailable." }, { status: 404 });
   }
 
-  if (!forceDownload && storagePath && /\.(?:doc|docx|ppt|pptx)$/i.test(storagePath)) {
-    const officePreviewUrl = new URL("https://view.officeapps.live.com/op/view.aspx");
-    officePreviewUrl.searchParams.set("src", signedUrl);
-    return NextResponse.redirect(officePreviewUrl);
-  }
-
-  if (!forceDownload && storagePath && /\.pdf$/i.test(storagePath)) {
-    return streamPdfInline(request, signedUrl, storagePath);
-  }
-
-  return NextResponse.redirect(signedUrl);
+  return deliverStoredResource(request, storagePath, forceDownload);
 }

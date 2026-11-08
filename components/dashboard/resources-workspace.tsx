@@ -22,12 +22,14 @@ import {
   Plus,
   Presentation,
   Search,
+  Sparkles,
   Tags,
   Trash2,
   Upload,
+  X,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useMemo, useRef, useState, useTransition, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, useTransition, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 import { TrainingPackResourcePicker, RemoveFromTrainingPackButton } from "@/components/dashboard/training-pack-resource-picker";
@@ -43,7 +45,7 @@ import type {
 } from "@/lib/services/portal";
 import { cn, formatDate } from "@/lib/utils";
 import { RESOURCE_UPLOAD_MAX_MB, RESOURCE_VIDEO_UPLOAD_MAX_MB, resourceUploadLimitMb } from "@/lib/resource-upload";
-import { prepareResourceUploadAction } from "@/app/portal/actions";
+import { prepareResourceThumbnailUploadAction, prepareResourceUploadAction } from "@/app/portal/actions";
 import { uploadResourceWithProgress } from "@/lib/resource-upload-client";
 
 const PAGE_SIZE = 8;
@@ -53,6 +55,7 @@ type ResourceSaveAction = (formData: FormData) => Promise<ResourceSaveResult>;
 
 type ResourceStatus = "published" | "draft" | "archived";
 export type ResourceWorkspaceMode = "training" | "materials";
+export type MaterialsView = "materials" | "website";
 type NewResourceDefaults = {
   category?: ResourceCategory;
   trainingPackId?: string;
@@ -229,8 +232,60 @@ function statusOf(resource: ResourceRecord): ResourceStatus {
   return resource.isCurrent ? "published" : "archived";
 }
 
+function ResourcePlacementNote({ resource, className }: { resource: ResourceRecord; className: string }) {
+  if (resource.category === "resource") {
+    return resource.audiences.includes("public") ? (
+      <p className={cn(className, "text-xs font-semibold text-[#6941c6]")}>
+        {resource.isFeatured ? "★ Featured · " : null}
+        {statusOf(resource) === "published" ? "On the public website" : "Public website · not live until published"}
+        {resource.presentationTitle ? ` · ${resource.presentationTitle}` : null}
+      </p>
+    ) : (
+      <p className={cn(className, "text-xs font-semibold text-[color:var(--text-soft)]")}>
+        Portal only · not on the public website
+        {resource.presentationTitle ? ` · ${resource.presentationTitle}` : null}
+      </p>
+    );
+  }
+
+  if (resource.presentationTitle) {
+    return (
+      <p className={cn(className, "text-xs font-semibold text-[#117a2e]")}>
+        {resource.category === "training"
+          ? "Training pack"
+          : resource.category === "presentation_material"
+            ? "Presentation materials"
+            : "Linked presentation"}
+        {" · "}{resource.presentationTitle}
+      </p>
+    );
+  }
+
+  // General training is a valid placement, not a missing link.
+  if (resource.category === "training") {
+    const packCount = resource.trainingPackIds?.length ?? 0;
+    return (
+      <p className={cn(className, "text-xs font-semibold text-[color:var(--text-soft)]")}>
+        General training
+        {packCount > 0 ? ` · Used in ${packCount} training ${packCount === 1 ? "pack" : "packs"}` : null}
+      </p>
+    );
+  }
+
+  if (resource.category === "presentation_material") {
+    return (
+      <p className={cn(className, "text-xs font-semibold text-[#9a5a00]")}>
+        No presentation linked
+      </p>
+    );
+  }
+
+  return null;
+}
+
 function VisibilityBadge({ resource }: { resource: ResourceRecord }) {
-  const isPublic = resource.sharingScope === "public";
+  // Anything on the public website is Public, even older rows saved as Internal.
+  const isPublic = resource.sharingScope === "public" || resource.audiences.includes("public");
 
   return (
     <span
@@ -294,6 +349,7 @@ export function ResourcesWorkspace({
   mode,
   initialTrainingView = "packs",
   initialTrainingPackId,
+  initialMaterialsView = "materials",
   initialEditorOpen = false
 }: {
   resources: ResourceRecord[];
@@ -306,10 +362,17 @@ export function ResourcesWorkspace({
   mode: ResourceWorkspaceMode;
   initialTrainingView?: "packs" | "general";
   initialTrainingPackId?: string;
+  initialMaterialsView?: MaterialsView;
   initialEditorOpen?: boolean;
 }) {
   const isTraining = mode === "training";
-  const lockedCategory: ResourceCategory = isTraining ? "training" : "presentation_material";
+  const [materialsView, setMaterialsView] = useState<MaterialsView>(initialMaterialsView);
+  const isWebsiteView = !isTraining && materialsView === "website";
+  const lockedCategory: ResourceCategory = isTraining
+    ? "training"
+    : isWebsiteView
+      ? "resource"
+      : "presentation_material";
   const [query, setQuery] = useState("");
   const [typeFilter, setTypeFilter] = useState("all");
   const [presentationFilter, setPresentationFilter] = useState("all");
@@ -342,11 +405,11 @@ export function ResourcesWorkspace({
   };
 
   const scopedResources = useMemo(() => {
-    if (!isTraining) return resources;
+    if (!isTraining) return resources.filter((resource) => resource.category === lockedCategory);
     // Shared pack links do not change the resource's original library placement.
     if (trainingView === "general") return resources.filter((resource) => resource.category === "training" && !resource.trainingPackId);
     return resources.filter((resource) => selectedPackId && resource.trainingPackIds?.includes(selectedPackId));
-  }, [isTraining, resources, selectedPackId, trainingView]);
+  }, [isTraining, lockedCategory, resources, selectedPackId, trainingView]);
 
   const stats = useMemo(() => {
     const total = scopedResources.length;
@@ -422,11 +485,11 @@ export function ResourcesWorkspace({
     setStatusFilter("all");
     setPresentationFilter("all");
     setPage(1);
-    if (!isClosing) {
-      window.requestAnimationFrame(() => {
-        document.getElementById("training-library-scope")?.scrollIntoView({ block: "start" });
-      });
-    }
+    window.requestAnimationFrame(() => {
+      document
+        .getElementById(isClosing ? "training-packs" : "training-library-scope")
+        ?.scrollIntoView({ block: "start", behavior: isClosing ? "smooth" : "auto" });
+    });
   };
   const selectedPack = trainingPacks.find(
     ({ pack }) => pack.id === selectedPackId
@@ -445,7 +508,9 @@ export function ResourcesWorkspace({
     ? `${returnTo}?view=${editorPackId ? "packs" : trainingView}${
         editorPackId ? `&pack=${encodeURIComponent(editorPackId)}` : ""
       }`
-    : returnTo;
+    : isWebsiteView
+      ? `${returnTo}?view=website`
+      : returnTo;
 
   return (
     <div className="grid gap-5">
@@ -475,10 +540,37 @@ export function ResourcesWorkspace({
             }
           ]}
         />
-      ) : null}
+      ) : (
+        <SecondaryTabs
+          ariaLabel="Materials library sections"
+          value={materialsView}
+          onChange={(value) => {
+            setMaterialsView(value);
+            setPresentationFilter("all");
+            setTypeFilter("all");
+            setStatusFilter("all");
+            setQuery("");
+            setPage(1);
+          }}
+          items={[
+            {
+              value: "materials",
+              label: "Presentation materials",
+              icon: Presentation,
+              count: resources.filter((resource) => resource.category === "presentation_material").length
+            },
+            {
+              value: "website",
+              label: "Public website",
+              icon: Globe2,
+              count: resources.filter((resource) => resource.category === "resource").length
+            }
+          ]}
+        />
+      )}
 
       {/* -------------------------------------------- ambassador training packs */}
-      {isTraining && trainingView === "packs" ? <section className="rounded-[26px] border border-[#cce8d3] bg-white/92 p-5 md:p-6">
+      {isTraining && trainingView === "packs" ? <section id="training-packs" className="scroll-mt-6 rounded-[26px] border border-[#cce8d3] bg-white/92 p-5 md:p-6">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div className="flex items-start gap-3.5">
             <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[14px] bg-[#dff3e4] text-[#117a2e]">
@@ -606,14 +698,52 @@ export function ResourcesWorkspace({
               </h2>
             </div>
           </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {selectedPack ? (
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() => viewTrainingPack(selectedPack.pack.id)}
+                className="border-[#bfe6d2] bg-white text-[#117a2e] hover:bg-[#eaf8ee]"
+              >
+                <X className="h-4 w-4" />
+                Close pack
+              </Button>
+            ) : null}
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => selectedPack ? setResourcePickerPack(selectedPack.pack) : openNewResource({ category: "training" })}
+              className="border-[#bfe6d2] bg-white text-[#117a2e] hover:bg-[#eaf8ee]"
+            >
+              <Plus className="h-4 w-4" />
+              {selectedPack ? "Add to this pack" : "Add general resource"}
+            </Button>
+          </div>
+        </div>
+      ) : isWebsiteView ? (
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#d8c8f4] bg-[#f8f5ff] px-5 py-4 md:px-6">
+          <div className="flex min-w-0 items-center gap-3">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px] bg-white text-[#6941c6] shadow-sm">
+              <Globe2 className="h-4.5 w-4.5" />
+            </span>
+            <div className="min-w-0">
+              <p className="text-xs font-semibold uppercase tracking-[0.14em] text-[#6941c6]">
+                Public website
+              </p>
+              <h2 className="mt-1 text-xl font-semibold tracking-[-0.025em] text-[color:var(--navy)]">
+                Resources page library
+              </h2>
+            </div>
+          </div>
           <Button
             type="button"
             variant="secondary"
-            onClick={() => selectedPack ? setResourcePickerPack(selectedPack.pack) : openNewResource({ category: "training" })}
-            className="border-[#bfe6d2] bg-white text-[#117a2e] hover:bg-[#eaf8ee]"
+            onClick={() => openNewResource({ category: "resource" })}
+            className="border-[#d8c8f4] bg-white text-[#6941c6] hover:bg-[#f1edfd]"
           >
             <Plus className="h-4 w-4" />
-            {selectedPack ? "Add to this pack" : "Add general resource"}
+            Add website resource
           </Button>
         </div>
       ) : null}
@@ -793,20 +923,7 @@ export function ResourcesWorkspace({
                     <p className="mt-0.5 line-clamp-2 text-sm leading-5 text-[color:var(--text-soft)]">
                       {resource.description || "No description added yet."}
                     </p>
-                    {resource.presentationTitle ? (
-                      <p className="mt-1 text-xs font-semibold text-[#117a2e]">
-                        {resource.category === "training"
-                          ? "Training pack"
-                          : resource.category === "presentation_material"
-                            ? "Presentation materials"
-                            : "Linked presentation"}
-                        {" · "}{resource.presentationTitle}
-                      </p>
-                    ) : ["training", "presentation_material"].includes(resource.category) ? (
-                      <p className="mt-1 text-xs font-semibold text-[#9a5a00]">
-                        Presentation link needed
-                      </p>
-                    ) : null}
+                    <ResourcePlacementNote resource={resource} className="mt-1" />
                   </div>
                 </div>
 
@@ -938,20 +1055,7 @@ export function ResourcesWorkspace({
                 <p className="mt-1 line-clamp-2 text-sm leading-6 text-[color:var(--text-soft)]">
                   {resource.description || "No description added yet."}
                 </p>
-                {resource.presentationTitle ? (
-                  <p className="mt-2 text-xs font-semibold text-[#117a2e]">
-                    {resource.category === "training"
-                      ? "Training pack"
-                      : resource.category === "presentation_material"
-                        ? "Presentation materials"
-                        : "Linked presentation"}
-                    {" · "}{resource.presentationTitle}
-                  </p>
-                ) : ["training", "presentation_material"].includes(resource.category) ? (
-                  <p className="mt-2 text-xs font-semibold text-[#9a5a00]">
-                    Presentation link needed
-                  </p>
-                ) : null}
+                <ResourcePlacementNote resource={resource} className="mt-2" />
                 <div className="mt-3 flex flex-wrap gap-1.5">
                   <span className={cn("rounded-full px-2.5 py-1 text-xs font-semibold", meta.chipClassName)}>
                     {meta.label}
@@ -1248,16 +1352,21 @@ function ResourceEditorDialog({
   const [pending, startTransition] = useTransition();
   const submitting = useRef(false);
   const uploadedFile = useRef<{ file: File; path: string } | null>(null);
+  const uploadedThumbnail = useRef<{ file: File; path: string } | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [removeAttachment, setRemoveAttachment] = useState(false);
+  const [removeThumbnail, setRemoveThumbnail] = useState(false);
+  const [thumbnailPreview, setThumbnailPreview] = useState<string | null>(null);
+  const [isFeatured, setIsFeatured] = useState(Boolean(resource?.isFeatured));
   const [uploadPercent, setUploadPercent] = useState<number | null>(null);
   const [progressLabel, setProgressLabel] = useState("Saving resource…");
   const category = lockedCategory;
-  const selectableInitialAudiences = (resource?.audiences ?? ["ambassador"]).filter(
+  const isWebsiteResource = category === "resource";
+  const selectableInitialAudiences = (resource?.audiences ?? (isWebsiteResource ? ["public"] : ["ambassador"])).filter(
     (audience) =>
-      audience !== "public" &&
+      (audience !== "public" || isWebsiteResource) &&
       audience !== "staff" &&
-      (resource?.sharingScope === "public" || audience !== "school")
+      (resource?.sharingScope === "public" || isWebsiteResource || audience !== "school")
   );
   const [resourceType, setResourceType] = useState(
     resource?.type ?? (lockedCategory === "presentation_material" ? "presentation" : "pdf")
@@ -1272,8 +1381,30 @@ function ResourceEditorDialog({
     selectableInitialAudiences.length > 0 ? selectableInitialAudiences : ["ambassador"]
   );
   const [sharingScope, setSharingScope] = useState<"internal" | "public">(
-    resource?.sharingScope ?? "internal"
+    // Anything on the public website is Public by definition, including older
+    // rows saved before the two settings were kept in step.
+    isWebsiteResource && (!resource || resource.audiences.includes("public"))
+      ? "public"
+      : (resource?.sharingScope ?? "internal")
   );
+  const showOnWebsite = isWebsiteResource && audiences.includes("public");
+
+  // Closing or reloading the tab mid-upload would silently lose the file.
+  useEffect(() => {
+    if (!pending) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [pending]);
+
+  useEffect(() => {
+    return () => {
+      if (thumbnailPreview) URL.revokeObjectURL(thumbnailPreview);
+    };
+  }, [thumbnailPreview]);
   const [resourceStatus, setResourceStatus] = useState<ResourceStatus>(
     resource ? statusOf(resource) : "published"
   );
@@ -1287,15 +1418,22 @@ function ResourceEditorDialog({
   // the fixed overlay inside their own bounds.
   return createPortal(
     <BookingDialogShell
-      kicker={resource ? "Edit resource" : isTrainingResource ? "Add internal training" : "New resource"}
+      kicker={resource ? "Edit resource" : isTrainingResource ? "Add internal training" : isWebsiteResource ? "Public website" : "New resource"}
       title={
         resource
           ? resource.title
           : isTrainingResource && selectedTrainingPack
             ? `Add to ${selectedTrainingPack.title}`
-            : "Add a resource"
+            : isWebsiteResource
+              ? "Add a website resource"
+              : "Add a resource"
       }
-      onClose={() => { if (!submitting.current) onClose(); }}
+      onClose={() => {
+        if (submitting.current) return;
+        onClose();
+      }}
+      // A stray click outside must never discard a half-filled form or upload.
+      closeOnOverlayClick={false}
       maxWidthClassName="max-w-[1120px]"
       overlayClassName="z-[80]"
     >
@@ -1312,6 +1450,7 @@ function ResourceEditorDialog({
           }
           const deleting = formData.get("intent") === "delete";
           const file = formData.get("file");
+          const thumbnail = formData.get("thumbnail");
           if (!deleting && file instanceof File && file.size > resourceUploadLimitMb(file.name) * 1024 * 1024) {
             setSaveError(`This file is larger than ${resourceUploadLimitMb(file.name)} MB. Choose a smaller file and try again.`);
             return;
@@ -1345,8 +1484,27 @@ function ResourceEditorDialog({
                 }
                 formData.set("uploadedStoragePath", uploadedFile.current.path);
               }
+              if (!deleting && thumbnail instanceof File && thumbnail.size > 0) {
+                if (uploadedThumbnail.current?.file !== thumbnail) {
+                  setProgressLabel("Uploading thumbnail…");
+                  const prepared = await prepareResourceThumbnailUploadAction({ name: thumbnail.name, size: thumbnail.size });
+                  if (!prepared.upload) {
+                    setSaveError(prepared.error || "Could not start the thumbnail upload. Please try again.");
+                    return;
+                  }
+                  try {
+                    await uploadResourceWithProgress(prepared.upload.signedUrl, thumbnail, prepared.upload.contentType, () => undefined);
+                  } catch (error) {
+                    setSaveError(`Thumbnail upload failed: ${error instanceof Error ? error.message : "Please retry."} Your entries are still here.`);
+                    return;
+                  }
+                  uploadedThumbnail.current = { file: thumbnail, path: prepared.upload.path };
+                }
+                formData.set("uploadedThumbnailPath", uploadedThumbnail.current.path);
+              }
               // Only metadata goes through the app server; file bytes go directly to storage.
               formData.delete("file");
+              formData.delete("thumbnail");
               setProgressLabel(deleting ? "Deleting resource…" : "Saving resource…");
               const result = await action(formData);
               if (result.error) {
@@ -1368,6 +1526,12 @@ function ResourceEditorDialog({
         <input type="hidden" name="returnTo" value={returnTo} />
         <input type="hidden" name="category" value={category} />
         <input type="hidden" name="removeAttachment" value={removeAttachment ? "on" : ""} />
+        {isWebsiteResource ? (
+          <>
+            <input type="hidden" name="removeThumbnail" value={removeThumbnail ? "on" : ""} />
+            <input type="hidden" name="isFeatured" value={isFeatured ? "on" : ""} />
+          </>
+        ) : null}
         <input type="hidden" name="sharingScope" value={sharingScope} />
         <input type="hidden" name="isCurrent" value={resourceStatus === "archived" ? "" : "on"} />
         <input type="hidden" name="isActive" value={resourceStatus === "draft" ? "" : "on"} />
@@ -1385,7 +1549,7 @@ function ResourceEditorDialog({
           </span>
         </div>
 
-        {resource?.trainingPackIds?.length ? <p className="text-sm text-[color:var(--text-soft)]">This resource is shared across {resource.trainingPackIds.length} training pack(s). Edits and draft status apply everywhere it is used.</p> : null}
+        {resource?.trainingPackIds?.length ? <p className="text-sm text-[color:var(--text-soft)]">This resource is used in {resource.trainingPackIds.length} training {resource.trainingPackIds.length === 1 ? "pack" : "packs"}. Edits and draft status apply everywhere it is used. The Training pack field below only sets where it lives in the library; it does not add or remove pack links.</p> : null}
         <EditorSection icon={FileText} title="Resource details" subtitle="Name the resource clearly so it is easy to find later.">
           <div className="grid gap-4">
             <label className="grid gap-1.5 text-sm font-semibold text-[color:var(--navy)]">
@@ -1406,8 +1570,43 @@ function ResourceEditorDialog({
         <div className="grid gap-5 lg:grid-cols-2">
           <EditorSection icon={PackageOpen} title="Library placement" subtitle="Choose where this item belongs and who can access it.">
             <div className="grid gap-4">
+              {isWebsiteResource ? (
+                <label
+                  className={cn(
+                    "flex cursor-pointer items-start gap-3 rounded-[15px] border px-3.5 py-3 transition",
+                    showOnWebsite
+                      ? "border-[#c4b0f0] bg-[#f8f5ff]"
+                      : "border-[color:var(--border-soft)] bg-white hover:bg-[#f8fafc]"
+                  )}
+                >
+                  <input
+                    type="checkbox"
+                    name="audiences"
+                    value="public"
+                    checked={showOnWebsite}
+                    onChange={(event) => {
+                      setAudiences((current) =>
+                        event.target.checked
+                          ? Array.from(new Set([...current, "public" as const]))
+                          : current.filter((audience) => audience !== "public")
+                      );
+                      if (event.target.checked) setSharingScope("public");
+                    }}
+                    className="mt-0.5"
+                  />
+                  <Globe2 className="mt-0.5 h-4 w-4 shrink-0 text-[#6941c6]" />
+                  <span>
+                    <span className="block text-sm font-semibold text-[color:var(--navy)]">Show on public website</span>
+                    <span className="mt-0.5 block text-xs font-normal leading-5 text-[color:var(--text-soft)]">
+                      Anyone can view or download it on the Resources page once it is published. No sign-in needed.
+                    </span>
+                  </span>
+                </label>
+              ) : null}
               <fieldset className="grid gap-2">
-                <legend className="text-sm font-semibold text-[color:var(--navy)]">Audiences *</legend>
+                <legend className="text-sm font-semibold text-[color:var(--navy)]">
+                  {isWebsiteResource ? "Also show in portals" : "Audiences *"}
+                </legend>
                 <div className="grid gap-2 sm:grid-cols-2">
                   {audienceOptions.map((option) => {
                     const AudienceIcon = option.icon;
@@ -1455,7 +1654,11 @@ function ResourceEditorDialog({
                   })}
                 </div>
                 {audiences.length === 0 ? (
-                  <p className="text-xs font-medium text-[#9d2424]">Select at least one audience.</p>
+                  <p className="text-xs font-medium text-[#9d2424]">
+                    {isWebsiteResource
+                      ? "Tick Show on public website or choose a portal audience."
+                      : "Select at least one audience."}
+                  </p>
                 ) : null}
                 {sharingScope !== "public" ? (
                   <p className="text-xs font-medium leading-5 text-[color:var(--text-soft)]">
@@ -1470,15 +1673,19 @@ function ResourceEditorDialog({
                   {sharingOptions.map((option) => {
                     const SharingIcon = option.icon;
                     const checked = sharingScope === option.value;
+                    const disabled = showOnWebsite && option.value === "internal";
 
                     return (
                       <label
                         key={option.value}
                         className={cn(
-                          "flex cursor-pointer items-start gap-3 rounded-[15px] border px-3.5 py-3 transition",
+                          "flex items-start gap-3 rounded-[15px] border px-3.5 py-3 transition",
+                          disabled
+                            ? "cursor-not-allowed border-[color:var(--border-soft)] bg-[#f8fafc] opacity-55"
+                            : "cursor-pointer",
                           checked
                             ? "border-[#9fd4ad] bg-[#f3faf5]"
-                            : "border-[color:var(--border-soft)] bg-white hover:bg-[#f8fafc]"
+                            : !disabled && "border-[color:var(--border-soft)] bg-white hover:bg-[#f8fafc]"
                         )}
                       >
                         <input
@@ -1486,6 +1693,7 @@ function ResourceEditorDialog({
                           name="sharingScopeChoice"
                           value={option.value}
                           checked={checked}
+                          disabled={disabled}
                           onChange={() => {
                             setSharingScope(option.value);
 
@@ -1504,6 +1712,11 @@ function ResourceEditorDialog({
                     );
                   })}
                 </div>
+                {showOnWebsite ? (
+                  <p className="text-xs font-medium leading-5 text-[color:var(--text-soft)]">
+                    Resources on the public website are always Public.
+                  </p>
+                ) : null}
               </fieldset>
               {isTrainingResource ? (
                 <label className="grid gap-1.5 text-sm font-semibold text-[color:var(--navy)]">
@@ -1530,7 +1743,7 @@ function ResourceEditorDialog({
                 </label>
               ) : (
                 <label className="grid gap-1.5 text-sm font-semibold text-[color:var(--navy)]">
-                  Presentation *
+                  {requiresPresentation ? "Presentation *" : "Linked presentation (optional)"}
                   <select
                     name="presentationTypeId"
                     required={requiresPresentation}
@@ -1538,7 +1751,7 @@ function ResourceEditorDialog({
                     onChange={(event) => setPresentationTypeId(event.target.value)}
                     className={inputClassName}
                   >
-                    <option value="">Choose a presentation</option>
+                    <option value="">{requiresPresentation ? "Choose a presentation" : "No presentation"}</option>
                     {presentations.map((presentation) => (
                       <option key={presentation.id} value={presentation.id}>
                         {presentation.title}
@@ -1618,6 +1831,82 @@ function ResourceEditorDialog({
             </div>
           </EditorSection>
         </div>
+
+        {isWebsiteResource ? (
+          <EditorSection icon={Globe2} title="Website display" subtitle="How this resource looks on the public Resources page.">
+            <div className="grid gap-4 lg:grid-cols-2">
+              <label
+                className={cn(
+                  "flex cursor-pointer items-start gap-3 self-start rounded-[15px] border px-3.5 py-3 transition",
+                  isFeatured
+                    ? "border-[#9fd4ad] bg-[#f3faf5]"
+                    : "border-[color:var(--border-soft)] bg-white hover:bg-[#f8fafc]"
+                )}
+              >
+                <input
+                  type="checkbox"
+                  checked={isFeatured}
+                  onChange={(event) => setIsFeatured(event.target.checked)}
+                  className="mt-0.5"
+                />
+                <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-[#117a2e]" />
+                <span>
+                  <span className="block text-sm font-semibold text-[color:var(--navy)]">Feature on the Resources page</span>
+                  <span className="mt-0.5 block text-xs font-normal leading-5 text-[color:var(--text-soft)]">
+                    Shows this resource as the large featured piece at the top of the page. Only one resource can be
+                    featured, so this replaces the current one.
+                    {isFeatured && !showOnWebsite ? " It only appears once Show on public website is ticked." : ""}
+                  </span>
+                </span>
+              </label>
+
+              <div className="grid min-w-0 gap-2">
+                <label className="grid min-w-0 gap-2 text-sm font-semibold text-[color:var(--navy)]">
+                  Thumbnail image
+                  <input
+                    type="file"
+                    name="thumbnail"
+                    accept=".png,.jpg,.jpeg,.webp"
+                    onChange={(event) => {
+                      const chosen = event.target.files?.[0];
+                      setThumbnailPreview(chosen ? URL.createObjectURL(chosen) : null);
+                      if (chosen) setRemoveThumbnail(false);
+                    }}
+                    className={cn(inputClassName, "min-w-0 max-w-full cursor-pointer overflow-hidden border-dashed bg-[#f8fbf9] py-3 file:mr-3 file:rounded-[10px] file:border-0 file:bg-[#eaf8ee] file:px-3 file:py-2 file:text-xs file:font-semibold file:text-[#117a2e]")}
+                  />
+                  <span className="text-xs font-normal leading-5 text-[color:var(--text-muted)]">
+                    JPG, PNG or WebP up to 10 MB. A landscape image (16:9, e.g. 1600 × 900) fits best. Without one, the
+                    card shows an icon or the YouTube thumbnail.
+                  </span>
+                </label>
+                {thumbnailPreview || (resource?.thumbnailUrl && !removeThumbnail) ? (
+                  <div className="flex items-center gap-3 rounded-[14px] border border-[#cce8d3] bg-[#f3faf5] p-2.5">
+                    {/* eslint-disable-next-line @next/next/no-img-element -- local preview or Supabase public URL */}
+                    <img
+                      src={thumbnailPreview ?? resource?.thumbnailUrl}
+                      alt=""
+                      className="aspect-video w-28 shrink-0 rounded-[10px] object-cover"
+                    />
+                    <span className="min-w-0 flex-1 text-xs font-semibold text-[color:var(--navy)]">
+                      {thumbnailPreview ? "New thumbnail, saved when you publish" : "Current thumbnail"}
+                    </span>
+                    {!thumbnailPreview ? (
+                      <Button type="button" variant="danger" onClick={() => setRemoveThumbnail(true)}>
+                        <Trash2 className="h-4 w-4" /> Remove
+                      </Button>
+                    ) : null}
+                  </div>
+                ) : null}
+                {removeThumbnail && !thumbnailPreview ? (
+                  <p className="text-sm text-[color:var(--text-soft)]">
+                    Thumbnail will be removed when you save.
+                    <button type="button" onClick={() => setRemoveThumbnail(false)} className="ml-2 underline">Undo</button>
+                  </p>
+                ) : null}
+              </div>
+            </div>
+          </EditorSection>
+        ) : null}
 
         <div className="grid gap-5 lg:grid-cols-2">
           <EditorSection icon={Upload} title="Upload a file" subtitle="Documents and media are stored securely with the resource.">
@@ -1788,7 +2077,11 @@ function ResourceEditorDialog({
                   : "Publish"
                 : isTrainingResource
                   ? "Publish to training"
-                  : "Publish material"}
+                  : isWebsiteResource
+                    ? showOnWebsite
+                      ? "Publish to website"
+                      : "Publish resource"
+                    : "Publish material"}
             </Button>
           </div>
         </div>

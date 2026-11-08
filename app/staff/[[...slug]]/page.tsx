@@ -305,7 +305,7 @@ export default async function StaffPortalPage({
                     : route === "training"
                       ? "Build ambassador training packs"
                       : route === "materials"
-                        ? "Manage public materials"
+                        ? "Manage materials"
                       : route === "resources/new"
                         ? "Create a new resource"
                         : route.startsWith("resources/")
@@ -618,7 +618,8 @@ export default async function StaffPortalPage({
             <ResourcesWorkspace
               key={readSearchParam(resolvedSearchParams, "upload") === "1" ? "materials-editor-open" : "materials-editor-closed"}
               resources={portal.resources.filter(
-                (resource) => resource.category === "presentation_material"
+                (resource) =>
+                  resource.category === "presentation_material" || resource.category === "resource"
               )}
               presentations={portal.presentations.map((presentation) => ({
                 id: presentation.id,
@@ -627,6 +628,9 @@ export default async function StaffPortalPage({
               action={saveResourceEditorAction}
               returnTo="/staff/materials"
               mode="materials"
+              initialMaterialsView={
+                readSearchParam(resolvedSearchParams, "view") === "website" ? "website" : "materials"
+              }
               initialEditorOpen={readSearchParam(resolvedSearchParams, "upload") === "1"}
             />
           </div>
