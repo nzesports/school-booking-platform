@@ -129,7 +129,7 @@ export function BookingLifecyclePanel({
           activeClassName="bg-[#eef8f1] hover:bg-[#eaf8ee]"
           label="Completed"
           value={String(completedCount)}
-          info="Presentations delivered in this period, the same number as on the dashboard. A booking with several sessions counts each session."
+          info="Presentations delivered in this period. A booking with several sessions counts each session."
         />
         <LifecycleStatTile
           accentClassName="border-l-[3px] border-l-[#7c3aed]"

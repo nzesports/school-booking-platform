@@ -39,34 +39,39 @@ export function schoolBookingStatus(status: string) {
   return COMPLETION_STATUSES.has(status) ? "closed" : status;
 }
 
-const bookingStatusControlStyles: Record<string, string> = {
-  requested: "border-[#f2ddb0] bg-[#fff5df] text-[#9a5a00]",
-  tentative: "border-[#d7dce4] bg-[#f1f3f6] text-[#667085]",
-  applied: "border-[#c4dbfb] bg-[#e8f1fd] text-[#1e4fae]",
-  ambassador_assigned: "border-[#d9cef7] bg-[#f1edfd] text-[#6941c6]",
-  confirmed: "border-[#bfe6ca] bg-[#eaf8ee] text-[#117a2e]",
-  reschedule_requested: "border-[#f2cfb3] bg-[#fff0e4] text-[#b54708]",
-  withdrawal_requested: "border-[#eadb91] bg-[#fff8d9] text-[#8a6500]",
-  cancelled: "border-[#f0c3c0] bg-[#fdecec] text-[#a8322b]",
-  declined: "border-[#e6c5d5] bg-[#f5eaf0] text-[#8b2c58]",
-  completed_pending_report: "border-[#ced3fa] bg-[#eef0ff] text-[#4c5bd4]",
-  report_submitted: "border-[#bee6ed] bg-[#e6f7fb] text-[#087f8c]",
-  payment_pending: "border-[#efd9aa] bg-[#fff7e6] text-[#9b6100]",
-  paid: "border-[#b9e5ce] bg-[#e4f7ed] text-[#087443]",
-  closed: "border-[#b9e4dd] bg-[#e6f7f4] text-[#087f6a]"
+// Colours match the status tiles at the top of the Bookings page, so each
+// stored status takes its group's colour (Applied reads as Pending, Declined
+// as Cancelled, and so on).
+const statusGroupStyles = {
+  completed: { pill: "border-[#bfe6ca] bg-[#eaf8ee] text-[#117a2e]", icon: "text-[#117a2e]" },
+  confirmed: { pill: "border-[#d9cef7] bg-[#f1edfd] text-[#7c3aed]", icon: "text-[#7c3aed]" },
+  rescheduling: { pill: "border-[#f5cdb0] bg-[#fff1e6] text-[#c2410c]", icon: "text-[#c2410c]" },
+  withdrawal: { pill: "border-[#f3c6dc] bg-[#fdf0f6] text-[#be185d]", icon: "text-[#be185d]" },
+  pending: { pill: "border-[#f2ddb0] bg-[#fff5df] text-[#9a5a00]", icon: "text-[#9a5a00]" },
+  cancelled: { pill: "border-[#f0c3c0] bg-[#fef2f2] text-[#b91c1c]", icon: "text-[#b91c1c]" }
+} as const;
+
+const bookingStatusStyleGroup: Record<string, keyof typeof statusGroupStyles> = {
+  requested: "pending",
+  tentative: "pending",
+  applied: "pending",
+  ambassador_assigned: "confirmed",
+  confirmed: "confirmed",
+  reschedule_requested: "rescheduling",
+  withdrawal_requested: "withdrawal",
+  cancelled: "cancelled",
+  declined: "cancelled",
+  completed_pending_report: "completed",
+  report_submitted: "completed",
+  payment_pending: "completed",
+  paid: "completed",
+  closed: "completed"
 };
 
-const bookingStatusIconStyles: Record<string, string> = {
-  requested: "text-[#9a5a00]",
-  tentative: "text-[#667085]",
-  applied: "text-[#1e4fae]",
-  ambassador_assigned: "text-[#6941c6]",
-  confirmed: "text-[#117a2e]",
-  reschedule_requested: "text-[#b54708]",
-  closed: "text-[#087f6a]",
-  cancelled: "text-[#b3372e]",
-  declined: "text-[#8b2c58]"
-};
+function bookingStatusStyles(status: string) {
+  const group = bookingStatusStyleGroup[status];
+  return group ? statusGroupStyles[group] : undefined;
+}
 
 export function AutoSaveBookingStatus({
   currentStatus,
@@ -105,7 +110,7 @@ export function AutoSaveBookingStatus({
         <span
           className={cn(
             "pointer-events-none absolute inset-y-0 left-2 z-10 flex items-center",
-            bookingStatusIconStyles[displayStatus] ?? "text-[#667085]"
+            bookingStatusStyles(displayStatus)?.icon ?? "text-[#667085]"
           )}
         >
           {isCancelled ? (
@@ -127,7 +132,7 @@ export function AutoSaveBookingStatus({
             // 8px in and is 14px wide, so 26px of inset leaves a 4px gap.
             "w-full min-w-0 appearance-none rounded-[8px] border pl-[26px] pr-[26px] font-semibold outline-none transition-colors",
             compact ? "min-h-[36px] py-[9px] text-[12px] leading-[16px]" : "min-h-[36px] text-[12px]",
-            bookingStatusControlStyles[displayStatus] ??
+            bookingStatusStyles(displayStatus)?.pill ??
               "border-[color:var(--border-soft)] bg-white text-[color:var(--navy)]",
             pending && "cursor-wait opacity-60"
           )}

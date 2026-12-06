@@ -375,7 +375,7 @@ export function OperationsAnalytics({
               pipeline.presentationsDelivered === 1
                 ? "presentation delivered"
                 : "presentations delivered",
-            info: "Each session delivered on a completed booking in this period. A booking with several sessions counts each session. Same number as Completed on the Bookings page.",
+            info: "Each session delivered on a completed booking in this period. A booking with several sessions counts each session.",
             href: bookingsHref("all", "completed")
           },
           {
