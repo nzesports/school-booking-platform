@@ -40,6 +40,7 @@ import {
   bookingStatusGroup,
   buildSchoolDeliverySummaries,
   filterBookingsByLifecycle,
+  isCountedPresentation,
   isDeliveredSession,
   sessionInRange,
   type BookingLifecycleView,
@@ -86,7 +87,9 @@ export function BookingLifecyclePanel({
     isCompleted(session) &&
     !(Number(session.actualStudentCount ?? session.expectedStudentCount ?? 0) > 0);
   // The status tiles count bookings, each in exactly one group, the same
-  // grouping as the dashboard's booking status chart, so they add up to All.
+  // grouping as the dashboard's booking status chart. Completed is the
+  // exception: it counts delivered sessions, the same number as the
+  // dashboard's presentations delivered.
   const statusGroups = new Set<string>(["completed", "confirmed", "rescheduling", "withdrawal", "pending", "cancelled"]);
   const groupCount = (group: BookingStatusGroup) =>
     periodBookings.filter((booking) => bookingStatusGroup(booking) === group).length;
@@ -107,7 +110,7 @@ export function BookingLifecyclePanel({
   };
   const sessions = periodBookings.flatMap((booking) => booking.sessions);
   const approvedAmbassadors = ambassadors.filter((ambassador) => ambassador.status === "approved");
-  const completedCount = groupCount("completed");
+  const completedCount = sessions.filter(isCountedPresentation).length;
   const cancelledCount = groupCount("cancelled");
   const confirmedCount = groupCount("confirmed");
   const pendingCount = groupCount("pending");
@@ -126,7 +129,7 @@ export function BookingLifecyclePanel({
           activeClassName="bg-[#eef8f1] hover:bg-[#eaf8ee]"
           label="Completed"
           value={String(completedCount)}
-          info="Bookings whose status is completed: report due, reported, payment pending, paid or closed"
+          info="Presentations delivered in this period, the same number as on the dashboard. A booking with several sessions counts each session."
         />
         <LifecycleStatTile
           accentClassName="border-l-[3px] border-l-[#7c3aed]"
@@ -192,7 +195,7 @@ export function BookingLifecyclePanel({
           activeClassName="bg-[#eef4fd] hover:bg-[#e8f1fd]"
           label="All bookings"
           value={String(periodBookings.length)}
-          info="Every booking with a session in the selected period. The tiles add up to this, and it matches the total on the dashboard's booking status chart."
+          info="Every booking with a session in the selected period, each counted once. It matches the total on the dashboard's booking status chart."
         />
       </div>
 

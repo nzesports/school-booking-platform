@@ -365,8 +365,8 @@ export function OperationsAnalytics({
             icon: <CheckCircle2 className="h-5 w-5 text-[color:var(--green)]" />,
             value: pipeline.schoolsVisited,
             label: pipeline.schoolsVisited === 1 ? "school visited" : "schools visited",
-            info: "Unique schools visited in this period. Completed bookings only.",
-            href: bookingsHref("past")
+            info: "Different schools we presented at in this period. A school visited more than once counts once.",
+            href: bookingsHref("all", "completed")
           },
           {
             icon: <Presentation className="h-5 w-5 text-[#246bff]" />,
@@ -375,8 +375,8 @@ export function OperationsAnalytics({
               pipeline.presentationsDelivered === 1
                 ? "presentation delivered"
                 : "presentations delivered",
-            info: "Includes single or multiple bookings from the same school. Only completed bookings are counted.",
-            href: bookingsHref("past")
+            info: "Each session delivered on a completed booking in this period. A booking with several sessions counts each session. Same number as Completed on the Bookings page.",
+            href: bookingsHref("all", "completed")
           },
           {
             icon: <UsersRound className="h-5 w-5 text-[#246bff]" />,
@@ -428,9 +428,9 @@ export function OperationsAnalytics({
           <PipelineCard
             icon={<Home className="h-5 w-5 text-[color:var(--green)]" />}
             label="Completed bookings"
-            value={pipeline.completed}
-            href={bookingsHref("past")}
-            info="This includes schools visited once and schools visited multiple times on separate occasions (not back-to-back sessions)."
+            value={pipeline.presentationsDelivered}
+            href={bookingsHref("all", "completed")}
+            info="Presentations delivered in this period. A booking with several sessions counts each session."
           />
           <PipelineCard
             icon={<CircleX className="h-5 w-5 text-[#b3372e]" />}
@@ -2081,7 +2081,6 @@ function buildBookingPipeline(
     needsReview: needsReview.length,
     confirmedPresentations: confirmedPresentations.length,
     pending: rangeBookings.filter((booking) => BOOKING_PENDING_STATUSES.has(booking.status)).length,
-    completed: completed.length,
     presentationsDelivered: presentationsDelivered.length,
     // A school with several completed bookings in the period counts once.
     schoolsVisited: new Set(
